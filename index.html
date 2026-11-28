@@ -169,7 +169,7 @@
 <body>
 
   <header>
-    <div class="brand">✨ <span>AI</span> Cá Nhân</div>
+    <div class="brand">✨ <span>AI</span> Cá Nhân <small style="font-size:0.7rem;color:#9aa0a6;">v2</small></div>
     <div class="header-actions">
       <button class="icon-btn" onclick="clearChat()">🗑️ Xóa chat</button>
       <button class="icon-btn" onclick="toggleSettings()">⚙️ API Key</button>
@@ -205,9 +205,9 @@
     const welcomeScreen = document.getElementById('welcome');
 
     const MODELS = [
+      'gemini-2.5-flash-lite',
       'gemini-flash-latest',
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite'
+      'gemini-2.5-flash'
     ];
 
     let conversationHistory = [];
@@ -271,18 +271,30 @@
       return msgDiv;
     }
 
-    async function callGeminiWithFallback(apiKey, contents) {
+    async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function callGeminiWithFallback(apiKey, contents, statusEl) {
       let lastError = null;
 
       for (const model of MODELS) {
+        statusEl.innerText = `AI đang xử lý (${model})...`;
         try {
-          const response = await fetch(
+          const response = await fetchWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ contents })
-            }
+            },
+            15000
           );
 
           const data = await response.json();
@@ -291,21 +303,15 @@
             return { ok: true, text: data.candidates[0].content.parts[0].text };
           }
 
-          lastError = data.error?.message || 'Phản hồi không hợp lệ từ máy chủ.';
-          const isRetryable =
-            response.status === 429 ||
-            response.status === 503 ||
-            /high demand|overloaded|quota|not found|not supported/i.test(lastError);
-
-          if (!isRetryable) {
-            return { ok: false, error: lastError };
-          }
+          lastError = data.error?.message || 'Phản hồi không hợp lệ.';
         } catch (err) {
-          lastError = 'Lỗi kết nối mạng. Vui lòng thử lại!';
+          lastError = err.name === 'AbortError'
+            ? `Model ${model} phản hồi quá 15 giây.`
+            : 'Lỗi kết nối mạng.';
         }
       }
 
-      return { ok: false, error: lastError || 'Tất cả model hiện đang bận, thử lại sau ít giây.' };
+      return { ok: false, error: lastError || 'Tất cả model đều bận, thử lại sau.' };
     }
 
     async function sendMessage() {
@@ -327,19 +333,19 @@
 
       const loadingDiv = document.createElement('div');
       loadingDiv.className = 'message ai-msg typing';
-      loadingDiv.innerText = 'AI đang suy nghĩ...';
+      loadingDiv.innerText = 'Đang kết nối...';
       chatContainer.appendChild(loadingDiv);
       chatContainer.scrollTop = chatContainer.scrollHeight;
 
       try {
-        const result = await callGeminiWithFallback(apiKey, nextHistory);
+        const result = await callGeminiWithFallback(apiKey, nextHistory, loadingDiv);
         if (loadingDiv.parentNode) chatContainer.removeChild(loadingDiv);
 
         if (result.ok) {
           appendMessage('ai', result.text);
           conversationHistory = [...nextHistory, { role: "model", parts: [{ text: result.text }] }];
         } else {
-          appendMessage('ai', `❌ Lỗi từ API: ${result.error}`);
+          appendMessage('ai', `❌ ${result.error}`);
         }
       } finally {
         sendBtn.disabled = false;
